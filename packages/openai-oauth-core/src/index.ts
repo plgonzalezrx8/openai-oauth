@@ -1,9 +1,11 @@
 export type { AuthLoaderOptions, EffectiveAuth } from "./auth.js"
 export {
 	deriveAccountId,
+	hasCodexOAuthCredentials,
 	loadAuthTokens,
 	parseJwtClaims,
 	resolveAuthFileCandidates,
+	shouldRefreshEffectiveAuth,
 } from "./auth.js"
 export {
 	collectCompletedResponseFromSse,

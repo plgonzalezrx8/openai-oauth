@@ -110,6 +110,43 @@ describe("CodexResponsesState", () => {
 		])
 	})
 
+	test("preserves string inputs when replaying previous_response_id", () => {
+		const state = new CodexResponsesState()
+		state.rememberResponse(
+			{
+				id: "resp_1",
+				output: [
+					{
+						id: "msg_1",
+						type: "message",
+						role: "assistant",
+						content: [{ type: "output_text", text: "Hello there." }],
+					},
+				],
+			},
+			{
+				input: "Say hello.",
+			},
+		)
+
+		const expanded = state.expandRequestBody({
+			previous_response_id: "resp_1",
+			input: "Now say goodbye.",
+		})
+
+		expect(expanded.previous_response_id).toBeUndefined()
+		expect(expanded.input).toEqual([
+			"Say hello.",
+			{
+				id: "msg_1",
+				type: "message",
+				role: "assistant",
+				content: [{ type: "output_text", text: "Hello there." }],
+			},
+			"Now say goodbye.",
+		])
+	})
+
 	test("can restore from a snapshot", () => {
 		const original = new CodexResponsesState()
 		original.rememberResponse(

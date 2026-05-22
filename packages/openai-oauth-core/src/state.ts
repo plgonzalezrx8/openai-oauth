@@ -30,6 +30,18 @@ const isRecord = (value: unknown): value is JsonRecord =>
 
 const cloneValue = <T>(value: T): T => structuredClone(value)
 
+const toInputItems = (input: unknown): unknown[] => {
+	if (Array.isArray(input)) {
+		return input.map((item) => cloneValue(item))
+	}
+
+	if (typeof input === "string" && input.length > 0) {
+		return [input]
+	}
+
+	return []
+}
+
 const trimOldestEntries = <T>(
 	map: Map<string, T>,
 	maxEntries: number,
@@ -118,22 +130,22 @@ export class CodexResponsesState {
 			previousResponseId == null
 				? undefined
 				: this.responses.get(previousResponseId)
-		const directInput = Array.isArray(body.input)
+		const directInputItems = Array.isArray(body.input)
 			? this.expandInput(body.input)
-			: body.input
+			: toInputItems(body.input)
 
 		if (previousHistory != null) {
 			nextBody.input = [
 				...cloneValue(previousHistory.input),
 				...cloneValue(previousHistory.output),
-				...(Array.isArray(directInput) ? directInput : []),
+				...directInputItems,
 			]
 			delete nextBody.previous_response_id
 			return nextBody
 		}
 
-		if (Array.isArray(directInput)) {
-			nextBody.input = directInput
+		if (Array.isArray(body.input)) {
+			nextBody.input = directInputItems
 		}
 
 		return nextBody
@@ -170,9 +182,7 @@ export class CodexResponsesState {
 			return
 		}
 
-		const input = Array.isArray(requestBody.input)
-			? requestBody.input.map((item) => cloneValue(item))
-			: []
+		const input = toInputItems(requestBody.input)
 
 		this.responses.delete(responseId)
 		this.responses.set(responseId, {

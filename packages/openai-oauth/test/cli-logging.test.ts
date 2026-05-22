@@ -14,16 +14,13 @@ describe("cli logging", () => {
 
 	test("formats the startup banner with spacing", () => {
 		expect(
-			toStartupMessage("http://127.0.0.1:10531/v1", [
-				"gpt-5.4",
-				"gpt-5.3-codex",
-			]),
+			toStartupMessage("http://127.0.0.1:10531/v1", ["gpt-5.5", "gpt-5.4"]),
 		).toBe(
 			[
 				"OpenAI-compatible endpoint ready at http://127.0.0.1:10531/v1",
-				"Use this as your OpenAI base URL. No API key is required.",
+				"Use this as your local OpenAI base URL. Authentication comes from Codex OAuth.",
 				"",
-				"Available Models: gpt-5.4, gpt-5.3-codex",
+				"Available Models: gpt-5.5, gpt-5.4",
 			].join("\n"),
 		)
 	})

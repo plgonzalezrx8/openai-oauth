@@ -66,7 +66,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export const collectCompletedResponseFromSse = async (
 	stream: ReadableStream<Uint8Array>,
 ): Promise<Record<string, unknown>> => {
-	let latestResponse: Record<string, unknown> | undefined
+	let completedResponse: Record<string, unknown> | undefined
 	let latestError: unknown
 
 	for await (const event of iterateServerSentEvents(stream)) {
@@ -87,13 +87,28 @@ export const collectCompletedResponseFromSse = async (
 
 			const response = parsed.response
 			if (isRecord(response)) {
-				latestResponse = response
+				if (
+					event.event === "response.completed" ||
+					response.status === "completed"
+				) {
+					completedResponse = response
+					continue
+				}
+
+				if (
+					event.event === "response.failed" ||
+					event.event === "response.incomplete" ||
+					response.status === "failed" ||
+					response.status === "incomplete"
+				) {
+					latestError = response
+				}
 			}
 		} catch {}
 	}
 
-	if (latestResponse) {
-		return latestResponse
+	if (completedResponse) {
+		return completedResponse
 	}
 
 	throw new Error(

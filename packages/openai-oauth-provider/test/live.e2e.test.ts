@@ -9,13 +9,14 @@ import * as z from "zod"
 import { openai } from "../src/index.js"
 
 const liveTest = process.env.LIVE_CODEX_E2E === "1" ? test : test.skip
+const liveModel = process.env.LIVE_CODEX_MODEL ?? "gpt-5.5"
 
 describe("openai oauth provider live e2e", () => {
 	liveTest(
 		"supports text generation, reasoning chunks, tool calls, and agent loops",
 		async () => {
 			const smoke = await generateText({
-				model: openai("gpt-5.2"),
+				model: openai(liveModel),
 				prompt: "Reply with exactly: provider-smoke-ok",
 				maxOutputTokens: 20,
 			})
@@ -25,7 +26,7 @@ describe("openai oauth provider live e2e", () => {
 			const reasoningEvents: string[] = []
 			let streamedText = ""
 			const reasoningStream = streamText({
-				model: openai("gpt-5.2"),
+				model: openai(liveModel),
 				prompt: "Think briefly and reply with exactly: provider-stream-ok",
 				providerOptions: {
 					openai: {
@@ -58,7 +59,7 @@ describe("openai oauth provider live e2e", () => {
 
 			const toolEvents: string[] = []
 			const toolStream = streamText({
-				model: openai("gpt-5.2"),
+				model: openai(liveModel),
 				messages: [
 					{
 						role: "user",
@@ -82,7 +83,7 @@ describe("openai oauth provider live e2e", () => {
 			expect(toolEvents).toContain("tool-call")
 
 			const agent = new ToolLoopAgent({
-				model: openai("gpt-5.2"),
+				model: openai(liveModel),
 				tools: {
 					weather: tool({
 						description: "Get weather",

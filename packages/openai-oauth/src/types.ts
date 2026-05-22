@@ -111,6 +111,7 @@ export type OpenAIOAuthServerLogEvent =
 	  }
 
 export const defaultOpenAIOAuthModels: readonly string[] = [
+	"gpt-5.5",
 	"gpt-5.4",
 	"gpt-5.3-codex",
 	"gpt-5.3-codex-spark",

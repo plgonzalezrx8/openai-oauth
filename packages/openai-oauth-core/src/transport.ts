@@ -6,6 +6,7 @@ import {
 	type AuthLoaderOptions,
 	type EffectiveAuth,
 	loadAuthTokens,
+	shouldRefreshEffectiveAuth,
 } from "./auth.js"
 import { collectCompletedResponseFromSse } from "./sse.js"
 import { CodexResponsesState } from "./state.js"
@@ -31,6 +32,10 @@ type RequestParts = {
 	signal?: AbortSignal | null
 }
 
+type FetchWithPreconnect = FetchFunction & {
+	preconnect?: () => void
+}
+
 class AuthManager {
 	private current?: EffectiveAuth
 	private inflight?: Promise<EffectiveAuth>
@@ -43,6 +48,17 @@ class AuthManager {
 	}
 
 	async ensure(): Promise<EffectiveAuth> {
+		if (
+			this.current &&
+			(this.settings.ensureFresh === false ||
+				!shouldRefreshEffectiveAuth(
+					this.current,
+					this.settings.now?.() ?? new Date(),
+				))
+		) {
+			return this.current
+		}
+
 		if (this.inflight) {
 			return this.inflight
 		}
@@ -50,7 +66,10 @@ class AuthManager {
 		this.inflight = loadAuthTokens({
 			authFilePath: this.settings.authFilePath,
 			clientId: this.settings.clientId,
+			codexHome: this.settings.codexHome,
 			issuer: this.settings.issuer,
+			platform: this.settings.platform,
+			runCommand: this.settings.runCommand,
 			tokenUrl: this.settings.tokenUrl,
 			fetch: this.fetch,
 			ensureFresh: this.settings.ensureFresh,
@@ -70,7 +89,7 @@ class AuthManager {
 	}
 
 	async headers(): Promise<Record<string, string>> {
-		const auth = this.current ?? (await this.ensure())
+		const auth = await this.ensure()
 		return {
 			Authorization: `Bearer ${auth.accessToken}`,
 			"chatgpt-account-id": auth.accountId,
@@ -289,7 +308,12 @@ const captureResponsesState = (
 	}
 
 	const [returnedBody, cachedBody] = response.body.tee()
-	const capturePromise = collectCompletedResponseFromSse(cachedBody)
+	const contentType = response.headers.get("content-type") ?? ""
+	const capturePromise = (
+		contentType.includes("text/event-stream")
+			? collectCompletedResponseFromSse(cachedBody)
+			: new Response(cachedBody).json()
+	)
 		.then((completedResponse) => {
 			state.rememberResponse(completedResponse, requestBody)
 		})
@@ -356,8 +380,11 @@ export const createCodexOAuthFetch = (
 		)
 	}
 
-	if (typeof fetch.preconnect === "function") {
-		codexFetch.preconnect = fetch.preconnect.bind(fetch)
+	const fetchWithPreconnect = fetch as FetchWithPreconnect
+	const codexFetchWithPreconnect = codexFetch as FetchWithPreconnect
+	if (typeof fetchWithPreconnect.preconnect === "function") {
+		codexFetchWithPreconnect.preconnect =
+			fetchWithPreconnect.preconnect.bind(fetchWithPreconnect)
 	}
 
 	return codexFetch

@@ -3,10 +3,20 @@ import os from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import {
+	CodexResponsesState,
 	collectCompletedResponseFromSse,
 	createCodexOAuthFetch,
 	normalizeCodexResponsesBody,
 } from "../src/index.js"
+
+const createJwt = (payload: Record<string, unknown>): string =>
+	[
+		Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString(
+			"base64url",
+		),
+		Buffer.from(JSON.stringify(payload)).toString("base64url"),
+		"signature",
+	].join(".")
 
 const createAuthFile = async (): Promise<string> => {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), "codex-oauth-core-"))
@@ -257,17 +267,9 @@ describe("createCodexOAuthFetch", () => {
 		)
 		const authFilePath = path.join(root, "auth.json")
 		const now = new Date("2025-01-01T00:00:00Z")
-		const expiredToken = [
-			Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString(
-				"base64url",
-			),
-			Buffer.from(
-				JSON.stringify({
-					exp: Math.floor(now.getTime() / 1000) - 10,
-				}),
-			).toString("base64url"),
-			"signature",
-		].join(".")
+		const expiredToken = createJwt({
+			exp: Math.floor(now.getTime() / 1000) - 10,
+		})
 		const fetch = vi.fn(async (input: RequestInfo | URL) => {
 			if (String(input) === "https://auth.example.com/custom/token") {
 				return new Response(
@@ -333,6 +335,160 @@ describe("createCodexOAuthFetch", () => {
 			})
 		}
 	})
+
+	test("refreshes cached auth before a later request when the token expires", async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), "codex-oauth-stale-"))
+		const authFilePath = path.join(root, "auth.json")
+		let now = new Date("2025-01-01T00:00:00Z")
+		const firstToken = createJwt({
+			exp: Math.floor(new Date("2025-01-01T00:10:00Z").getTime() / 1000),
+		})
+		const refreshedToken = createJwt({
+			exp: Math.floor(new Date("2025-01-01T01:00:00Z").getTime() / 1000),
+		})
+		const fetch = vi.fn(async (input: RequestInfo | URL) => {
+			if (String(input) === "https://auth.example.com/custom/token") {
+				return new Response(
+					JSON.stringify({
+						access_token: refreshedToken,
+						refresh_token: "new-refresh",
+					}),
+					{
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					},
+				)
+			}
+
+			return new Response(null, { status: 200 })
+		})
+
+		try {
+			await fs.writeFile(
+				authFilePath,
+				JSON.stringify(
+					{
+						tokens: {
+							access_token: firstToken,
+							refresh_token: "refresh",
+							account_id: "acct-1",
+						},
+						last_refresh: now.toISOString(),
+					},
+					null,
+					2,
+				),
+				"utf-8",
+			)
+
+			const oauthFetch = createCodexOAuthFetch({
+				authFilePath,
+				fetch,
+				now: () => now,
+				tokenUrl: "https://auth.example.com/custom/token",
+			})
+
+			await oauthFetch("responses", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ model: "gpt-5.5" }),
+			})
+			now = new Date("2025-01-01T00:06:00Z")
+			await oauthFetch("responses", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ model: "gpt-5.5" }),
+			})
+
+			const upstreamCalls = fetch.mock.calls.filter(
+				([input]) => String(input) !== "https://auth.example.com/custom/token",
+			)
+			const firstHeaders = new Headers(upstreamCalls[0]?.[1]?.headers)
+			const secondHeaders = new Headers(upstreamCalls[1]?.[1]?.headers)
+
+			expect(firstHeaders.get("authorization")).toBe(`Bearer ${firstToken}`)
+			expect(secondHeaders.get("authorization")).toBe(
+				`Bearer ${refreshedToken}`,
+			)
+			expect(fetch).toHaveBeenCalledWith(
+				"https://auth.example.com/custom/token",
+				expect.objectContaining({ method: "POST" }),
+			)
+		} finally {
+			await fs.rm(root, { recursive: true, force: true })
+		}
+	})
+
+	test("captures non-streaming JSON responses for local previous_response_id replay", async () => {
+		const authFilePath = await createAuthFile()
+		const responsesState = new CodexResponsesState()
+		const fetch = vi.fn(async () => {
+			if (fetch.mock.calls.length === 1) {
+				return new Response(
+					JSON.stringify({
+						id: "resp_1",
+						status: "completed",
+						output: [
+							{
+								id: "msg_1",
+								type: "message",
+								role: "assistant",
+								content: [{ type: "output_text", text: "First." }],
+							},
+						],
+					}),
+					{
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					},
+				)
+			}
+
+			return new Response(null, { status: 200 })
+		})
+
+		const oauthFetch = createCodexOAuthFetch({
+			authFilePath,
+			ensureFresh: false,
+			fetch,
+			responsesState,
+		})
+
+		await oauthFetch("responses", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ model: "gpt-5.5", input: "Say first." }),
+		})
+		await oauthFetch("responses", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				model: "gpt-5.5",
+				previous_response_id: "resp_1",
+				input: "Now continue.",
+			}),
+		})
+
+		const [, secondInit] = fetch.mock.calls[1] ?? []
+		expect(JSON.parse(String(secondInit?.body))).toMatchObject({
+			model: "gpt-5.5",
+			input: [
+				"Say first.",
+				{
+					id: "msg_1",
+					type: "message",
+					role: "assistant",
+					content: [{ type: "output_text", text: "First." }],
+				},
+				"Now continue.",
+			],
+		})
+
+		await fs.rm(path.dirname(authFilePath), {
+			recursive: true,
+			force: true,
+		})
+	})
 })
 
 describe("collectCompletedResponseFromSse", () => {
@@ -360,5 +516,26 @@ describe("collectCompletedResponseFromSse", () => {
 			status: "completed",
 			output: [{ type: "message" }],
 		})
+	})
+
+	test("rejects streams that end before response.completed", async () => {
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(
+					new TextEncoder().encode(
+						[
+							"event: response.created",
+							'data: {"response":{"id":"resp_1","status":"in_progress"}}',
+							"",
+						].join("\n"),
+					),
+				)
+				controller.close()
+			},
+		})
+
+		await expect(collectCompletedResponseFromSse(stream)).rejects.toThrow(
+			"No completed response found",
+		)
 	})
 })

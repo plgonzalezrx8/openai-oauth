@@ -19,9 +19,26 @@ export const handleResponsesRequest = async (
 	settings: OpenAIOAuthServerOptions,
 	client: CodexOAuthClient,
 ): Promise<Response> => {
-	const body = await request.json()
+	let body: unknown
+	try {
+		body = await request.json()
+	} catch {
+		return toErrorResponse("Request body must be valid JSON.")
+	}
+
 	if (!isRecord(body)) {
 		return toErrorResponse("Request body must be a JSON object.")
+	}
+
+	if (
+		Array.isArray(settings.models) &&
+		settings.models.length > 0 &&
+		typeof body.model === "string" &&
+		!settings.models.includes(body.model)
+	) {
+		return toErrorResponse(
+			`Model ${body.model} is not in the configured model allowlist.`,
+		)
 	}
 
 	if (usesServerReplayState(body)) {

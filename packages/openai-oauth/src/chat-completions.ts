@@ -8,6 +8,10 @@ import {
 import { streamChatCompletions } from "./chat-stream.js"
 import { emitRequestLog } from "./logging.js"
 import {
+	PREFERRED_CODEX_MODEL,
+	selectDefaultOpenAIOAuthModel,
+} from "./models.js"
+import {
 	isRecord,
 	mapFinishReason,
 	summarizeChatRequest,
@@ -62,10 +66,18 @@ export const handleChatCompletionsRequest = async (
 	request: Request,
 	provider: OpenAIOAuthProvider,
 	logger: ((event: OpenAIOAuthServerLogEvent) => void) | undefined,
+	resolveModels?: () => Promise<string[]>,
+	modelAllowlist?: readonly string[],
 ): Promise<Response> => {
 	const requestId = crypto.randomUUID()
 	const startedAt = Date.now()
-	const body = await request.json()
+	let body: unknown
+
+	try {
+		body = await request.json()
+	} catch {
+		return toErrorResponse("Request body must be valid JSON.")
+	}
 
 	if (!isChatRequest(body) || !Array.isArray(body.messages)) {
 		emitRequestLog(logger, {
@@ -78,15 +90,36 @@ export const handleChatCompletionsRequest = async (
 		return toErrorResponse("`messages` must be an array.")
 	}
 
+	const effectiveModel =
+		typeof body.model === "string" && body.model.length > 0
+			? body.model
+			: ((await resolveModels?.()
+					.then(selectDefaultOpenAIOAuthModel)
+					.catch(() => PREFERRED_CODEX_MODEL)) ?? PREFERRED_CODEX_MODEL)
+	const normalizedBody: ChatRequest = {
+		...body,
+		model: effectiveModel,
+	}
+
+	if (
+		Array.isArray(modelAllowlist) &&
+		modelAllowlist.length > 0 &&
+		!modelAllowlist.includes(effectiveModel)
+	) {
+		return toErrorResponse(
+			`Model ${effectiveModel} is not in the configured model allowlist.`,
+		)
+	}
+
 	emitRequestLog(logger, {
 		type: "chat_request",
 		requestId,
 		path: "/v1/chat/completions",
-		...summarizeChatRequest(body),
+		...summarizeChatRequest(normalizedBody),
 	})
 
-	if (body.stream === true) {
-		return streamChatCompletions(body, provider, {
+	if (normalizedBody.stream === true) {
+		return streamChatCompletions(normalizedBody, provider, {
 			logger,
 			requestId,
 			startedAt,
@@ -95,23 +128,23 @@ export const handleChatCompletionsRequest = async (
 
 	try {
 		const result = await generateText({
-			model: provider(body.model ?? "gpt-5.2"),
-			messages: toModelMessages(body.messages),
-			tools: createToolSet(body.tools),
-			toolChoice: toToolChoice(body.tool_choice),
-			temperature: body.temperature,
-			topP: body.top_p,
+			model: provider(effectiveModel),
+			messages: toModelMessages(normalizedBody.messages ?? []),
+			tools: createToolSet(normalizedBody.tools),
+			toolChoice: toToolChoice(normalizedBody.tool_choice),
+			temperature: normalizedBody.temperature,
+			topP: normalizedBody.top_p,
 			stopSequences:
-				typeof body.stop === "string"
-					? [body.stop]
-					: Array.isArray(body.stop)
-						? body.stop
+				typeof normalizedBody.stop === "string"
+					? [normalizedBody.stop]
+					: Array.isArray(normalizedBody.stop)
+						? normalizedBody.stop
 						: undefined,
-			maxOutputTokens: body.max_tokens,
+			maxOutputTokens: normalizedBody.max_tokens,
 			providerOptions: {
 				openai: {
-					parallelToolCalls: body.parallel_tool_calls,
-					reasoningEffort: body.reasoning_effort,
+					parallelToolCalls: normalizedBody.parallel_tool_calls,
+					reasoningEffort: normalizedBody.reasoning_effort,
 				},
 			},
 		})
@@ -127,7 +160,7 @@ export const handleChatCompletionsRequest = async (
 			usage: result.usage,
 		})
 
-		return toChatCompletionResponse(result, body)
+		return toChatCompletionResponse(result, normalizedBody)
 	} catch (error) {
 		emitRequestLog(logger, {
 			type: "chat_error",

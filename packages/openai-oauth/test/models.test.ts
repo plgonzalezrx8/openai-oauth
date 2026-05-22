@@ -3,6 +3,7 @@ import {
 	resetCodexClientVersionCache,
 	resolveCodexClientVersion,
 	resolveOpenAIOAuthModels,
+	selectDefaultOpenAIOAuthModel,
 } from "../src/models.js"
 
 describe("model discovery", () => {
@@ -78,10 +79,46 @@ describe("model discovery", () => {
 			},
 		})
 
-		expect(version).toBe("0.111.0")
+		expect(version).toBe("0.133.0")
 		expect(warnings).toEqual([
-			"Could not determine the Codex API version automatically. Falling back to 0.111.0. Pass a version explicitly with --codex-version if you need to override it.",
+			"Could not determine the Codex API version automatically. Falling back to 0.133.0. Pass a version explicitly with --codex-version if you need to override it.",
 		])
+	})
+
+	test("prefers the local codex debug model catalog and filters non-api models", async () => {
+		resetCodexClientVersionCache()
+
+		const models = await resolveOpenAIOAuthModels(
+			{
+				baseURL: "https://chatgpt.com/backend-api/codex",
+				fetch: async () => {
+					throw new Error("upstream fetch should not run")
+				},
+				request: async () => {
+					throw new Error("upstream fetch should not run")
+				},
+			},
+			undefined,
+			{
+				runCommand: async (_file, args) => {
+					expect(args).toEqual(["debug", "models"])
+					return {
+						stdout: JSON.stringify({
+							models: [
+								{ slug: "gpt-5.5", supported_in_api: true },
+								{ slug: "gpt-5.3-codex-spark", supported_in_api: false },
+								{ slug: "gpt-5.4", supported_in_api: true },
+								{ slug: "gpt-5.5", supported_in_api: true },
+							],
+						}),
+						stderr: "",
+					}
+				},
+			},
+		)
+
+		expect(models).toEqual(["gpt-5.5", "gpt-5.4"])
+		expect(selectDefaultOpenAIOAuthModel(models)).toBe("gpt-5.5")
 	})
 
 	test("returns configured models without upstream discovery", async () => {
@@ -97,9 +134,9 @@ describe("model discovery", () => {
 					throw new Error("upstream fetch should not run")
 				},
 			},
-			["gpt-5.4", "gpt-5.3-codex", "gpt-5.4"],
+			["gpt-5.5", "gpt-5.4", "gpt-5.5"],
 		)
 
-		expect(models).toEqual(["gpt-5.4", "gpt-5.3-codex"])
+		expect(models).toEqual(["gpt-5.5", "gpt-5.4"])
 	})
 })
