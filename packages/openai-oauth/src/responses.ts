@@ -1,6 +1,6 @@
 import {
 	type CodexOAuthClient,
-	collectCompletedResponseFromSse,
+	collectTerminalResponseFromSse,
 	normalizeCodexResponsesBody,
 } from "../../openai-oauth-core/src/index.js"
 import {
@@ -19,9 +19,28 @@ export const handleResponsesRequest = async (
 	settings: OpenAIOAuthServerOptions,
 	client: CodexOAuthClient,
 ): Promise<Response> => {
-	const body = await request.json()
+	let body: unknown
+	try {
+		body = await request.json()
+	} catch {
+		return toErrorResponse("Request body must be valid JSON.")
+	}
+
 	if (!isRecord(body)) {
 		return toErrorResponse("Request body must be a JSON object.")
+	}
+
+	if (Array.isArray(settings.models) && settings.models.length > 0) {
+		if (
+			typeof body.model !== "string" ||
+			!settings.models.includes(body.model)
+		) {
+			return toErrorResponse(
+				typeof body.model === "string"
+					? `Model ${body.model} is not in the configured model allowlist.`
+					: "Request body must include a string `model` from the configured model allowlist.",
+			)
+		}
 	}
 
 	if (usesServerReplayState(body)) {
@@ -59,7 +78,7 @@ export const handleResponsesRequest = async (
 		})
 	}
 
-	const completed = await collectCompletedResponseFromSse(
+	const completed = await collectTerminalResponseFromSse(
 		upstream.body ?? new ReadableStream(),
 	)
 	return toJsonResponse(completed)

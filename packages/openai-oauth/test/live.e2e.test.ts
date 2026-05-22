@@ -42,6 +42,11 @@ describe("openai oauth server live e2e", () => {
 						typeof model.id === "string" && model.id.length > 0,
 				),
 			).toBe(true)
+			const model =
+				modelsPayload.data.find(
+					(entry: { id?: unknown }) => entry.id === "gpt-5.5",
+				)?.id ?? modelsPayload.data[0].id
+			expect(typeof model).toBe("string")
 
 			const directResponse = await fetch(`${baseURL}/responses`, {
 				method: "POST",
@@ -49,7 +54,7 @@ describe("openai oauth server live e2e", () => {
 					"Content-Type": "application/json",
 				},
 				body: JSON.stringify({
-					model: "gpt-5.2",
+					model,
 					stream: false,
 					input: [
 						{
@@ -73,7 +78,7 @@ describe("openai oauth server live e2e", () => {
 			})
 
 			const smoke = await generateText({
-				model: openai.responses("gpt-5.2"),
+				model: openai.responses(model),
 				prompt: "Reply with exactly: server-smoke-ok",
 			})
 			expect(smoke.text.trim()).toBe("server-smoke-ok")
@@ -87,7 +92,7 @@ describe("openai oauth server live e2e", () => {
 
 			const streamedToolEvents: string[] = []
 			const toolStream = streamText({
-				model: openai.chat("gpt-5.2"),
+				model: openai.chat(model),
 				messages: [
 					{
 						role: "user",
@@ -111,7 +116,7 @@ describe("openai oauth server live e2e", () => {
 			expect(streamedToolEvents).toContain("tool-call")
 
 			const agent = new ToolLoopAgent({
-				model: openai.chat("gpt-5.2"),
+				model: openai.chat(model),
 				tools: {
 					weather: tool({
 						description: "Get weather",

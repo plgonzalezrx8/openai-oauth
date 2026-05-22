@@ -6,6 +6,7 @@ import {
 	toToolChoice,
 } from "./chat-messages.js"
 import { emitRequestLog } from "./logging.js"
+import { PREFERRED_CODEX_MODEL } from "./models.js"
 import { corsHeaders, mapFinishReason, sseHeaders, toUsage } from "./shared.js"
 import type {
 	ChatRequest,
@@ -51,8 +52,9 @@ export const streamChatCompletions = async (
 	const toolsWithDeltas = new Set<string>()
 	const created = Math.floor(Date.now() / 1000)
 	const id = `chatcmpl_${crypto.randomUUID()}`
+	const model = request.model ?? PREFERRED_CODEX_MODEL
 	const result = streamText({
-		model: provider(request.model ?? "gpt-5.2"),
+		model: provider(model),
 		messages: toModelMessages(request.messages ?? []),
 		tools: createToolSet(request.tools),
 		toolChoice: toToolChoice(request.tool_choice),
@@ -80,7 +82,7 @@ export const streamChatCompletions = async (
 					id,
 					object: "chat.completion.chunk",
 					created,
-					model: request.model,
+					model,
 					choices: [
 						{ index: 0, delta: { role: "assistant" }, finish_reason: null },
 					],
@@ -95,7 +97,7 @@ export const streamChatCompletions = async (
 								id,
 								object: "chat.completion.chunk",
 								created,
-								model: request.model,
+								model,
 								choices: [
 									{
 										index: 0,
@@ -114,7 +116,7 @@ export const streamChatCompletions = async (
 								id,
 								object: "chat.completion.chunk",
 								created,
-								model: request.model,
+								model,
 								choices: [
 									{
 										index: 0,
@@ -147,7 +149,7 @@ export const streamChatCompletions = async (
 								id,
 								object: "chat.completion.chunk",
 								created,
-								model: request.model,
+								model,
 								choices: [
 									{
 										index: 0,
@@ -178,7 +180,7 @@ export const streamChatCompletions = async (
 								id,
 								object: "chat.completion.chunk",
 								created,
-								model: request.model,
+								model,
 								choices: [
 									{
 										index: 0,
@@ -212,7 +214,7 @@ export const streamChatCompletions = async (
 								id,
 								object: "chat.completion.chunk",
 								created,
-								model: request.model,
+								model,
 								choices: [
 									{
 										index: 0,
@@ -227,7 +229,7 @@ export const streamChatCompletions = async (
 								id,
 								object: "chat.completion.chunk",
 								created,
-								model: request.model,
+								model,
 								choices: [],
 								usage: toUsage(part.totalUsage),
 							}),

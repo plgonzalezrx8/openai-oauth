@@ -3,6 +3,7 @@ import {
 	parseCliArgs,
 	toMissingAuthFileMessage,
 	toServerOptions,
+	withResolvedModels,
 } from "../src/cli-app.js"
 import { toStartupMessage } from "../src/cli-logging.js"
 
@@ -44,18 +45,29 @@ describe("openai oauth cli", () => {
 		expect(parsed.models).toEqual(["gpt-5.4", "gpt-5.2"])
 	})
 
+	test("propagates resolved models into runtime server options", () => {
+		const options = toServerOptions({
+			host: "127.0.0.1",
+			port: 9999,
+			models: undefined,
+		})
+
+		expect(withResolvedModels(options, ["gpt-5.5"])).toMatchObject({
+			host: "127.0.0.1",
+			port: 9999,
+			models: ["gpt-5.5"],
+		})
+	})
+
 	test("formats the default startup message for local usage", () => {
 		expect(
-			toStartupMessage("http://127.0.0.1:10531/v1", [
-				"gpt-5.4",
-				"gpt-5.3-codex",
-			]),
+			toStartupMessage("http://127.0.0.1:10531/v1", ["gpt-5.5", "gpt-5.4"]),
 		).toBe(
 			[
 				"OpenAI-compatible endpoint ready at http://127.0.0.1:10531/v1",
-				"Use this as your OpenAI base URL. No API key is required.",
+				"Use this as your local OpenAI base URL. Authentication comes from Codex OAuth.",
 				"",
-				"Available Models: gpt-5.4, gpt-5.3-codex",
+				"Available Models: gpt-5.5, gpt-5.4",
 			].join("\n"),
 		)
 	})

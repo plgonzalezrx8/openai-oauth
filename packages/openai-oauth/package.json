@@ -1,7 +1,7 @@
 {
 	"name": "openai-oauth",
 	"version": "1.0.1",
-	"description": "Free OpenAI API access with your ChatGPT account.",
+	"description": "Local OpenAI-compatible bridge backed by Codex subscription OAuth.",
 	"type": "module",
 	"bin": {
 		"openai-oauth": "./dist/cli.js"

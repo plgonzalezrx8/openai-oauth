@@ -2,7 +2,12 @@ import { promises as fs } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { describe, expect, test, vi } from "vitest"
-import { deriveAccountId, loadAuthTokens, parseJwtClaims } from "../src/auth.js"
+import {
+	deriveAccountId,
+	hasCodexOAuthCredentials,
+	loadAuthTokens,
+	parseJwtClaims,
+} from "../src/auth.js"
 
 const encodeBase64Url = (value: Record<string, unknown>): string =>
 	Buffer.from(JSON.stringify(value)).toString("base64url")
@@ -97,8 +102,61 @@ describe("loadAuthTokens", () => {
 			expect(result.accessToken).toBe("access")
 			expect(result.accountId).toBe("acct-1")
 			expect(result.sourcePath).toBe(authPath)
+			expect(result.sourceType).toBe("file")
 		} finally {
 			await fs.rm(root, { recursive: true, force: true })
+		}
+	})
+
+	test("reads Codex OAuth tokens from the macOS keychain before auth files", async () => {
+		const codexHome = await fs.mkdtemp(path.join(os.tmpdir(), "codex-home-"))
+		const fetch =
+			globalThis.fetch ??
+			(async () => {
+				throw new Error("unused")
+			})
+		const runCommand = vi.fn(async (file: string, args: string[]) => {
+			expect(file).toBe("security")
+			expect(args).toContain("find-generic-password")
+			expect(args).toContain("Codex Auth")
+			return {
+				stdout: JSON.stringify({
+					auth_mode: "chatgpt",
+					tokens: {
+						access_token: "keychain-access",
+						refresh_token: "keychain-refresh",
+						account_id: "acct-keychain",
+					},
+					last_refresh: "2025-01-01T00:00:00Z",
+				}),
+				stderr: "",
+			}
+		})
+
+		try {
+			const result = await loadAuthTokens({
+				codexHome,
+				ensureFresh: false,
+				fetch,
+				platform: "darwin",
+				runCommand,
+			})
+
+			expect(result.accessToken).toBe("keychain-access")
+			expect(result.accountId).toBe("acct-keychain")
+			expect(result.refreshToken).toBe("keychain-refresh")
+			expect(result.sourceType).toBe("keychain")
+			expect(result.sourcePath).toContain("macOS Keychain:Codex Auth:cli|")
+
+			await expect(
+				hasCodexOAuthCredentials({
+					codexHome,
+					platform: "darwin",
+					runCommand,
+				}),
+			).resolves.toBe(true)
+		} finally {
+			await fs.rm(codexHome, { recursive: true, force: true })
 		}
 	})
 
@@ -148,6 +206,122 @@ describe("loadAuthTokens", () => {
 			const updated = JSON.parse(await fs.readFile(authPath, "utf-8"))
 			expect(updated.last_refresh).toBe(now.toISOString())
 			expect(updated.tokens.access_token).toBe("new-access")
+		} finally {
+			await fs.rm(root, { recursive: true, force: true })
+		}
+	})
+
+	test("throws instead of returning an expired token when refresh fails", async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), "auth-refresh-fail-"))
+		const authPath = path.join(root, "auth.json")
+		const now = new Date("2025-01-01T00:00:00Z")
+		const expiredToken = createJwt({
+			exp: Math.floor(now.getTime() / 1000) - 10,
+		})
+		const fetch = vi.fn(
+			async () =>
+				new Response(JSON.stringify({ error: "invalid_grant" }), {
+					status: 401,
+					headers: { "Content-Type": "application/json" },
+				}),
+		)
+
+		try {
+			await writeAuthFile(authPath, {
+				tokens: {
+					access_token: expiredToken,
+					refresh_token: "refresh",
+					account_id: "acct-1",
+				},
+				last_refresh: "2020-01-01T00:00:00Z",
+			})
+
+			await expect(
+				loadAuthTokens({
+					authFilePath: authPath,
+					fetch,
+					now: () => now,
+				}),
+			).rejects.toThrow("ChatGPT OAuth refresh failed")
+		} finally {
+			await fs.rm(root, { recursive: true, force: true })
+		}
+	})
+
+	test("keeps a usable cached token when interval refresh fails", async () => {
+		const root = await fs.mkdtemp(
+			path.join(os.tmpdir(), "auth-refresh-soft-fail-"),
+		)
+		const authPath = path.join(root, "auth.json")
+		const now = new Date("2025-01-01T01:00:00Z")
+		const accessToken = createJwt({
+			exp: Math.floor(new Date("2025-01-01T03:00:00Z").getTime() / 1000),
+		})
+		const fetch = vi.fn(
+			async () =>
+				new Response(JSON.stringify({ error: "temporarily_unavailable" }), {
+					status: 503,
+					headers: { "Content-Type": "application/json" },
+				}),
+		)
+
+		try {
+			await writeAuthFile(authPath, {
+				tokens: {
+					access_token: accessToken,
+					refresh_token: "refresh",
+					account_id: "acct-1",
+				},
+				last_refresh: "2025-01-01T00:00:00Z",
+			})
+
+			const result = await loadAuthTokens({
+				authFilePath: authPath,
+				fetch,
+				now: () => now,
+			})
+
+			expect(result.accessToken).toBe(accessToken)
+			expect(result.accountId).toBe("acct-1")
+			expect(fetch).toHaveBeenCalledTimes(1)
+
+			const stored = JSON.parse(await fs.readFile(authPath, "utf-8"))
+			expect(stored.last_refresh).toBe("2025-01-01T00:00:00Z")
+		} finally {
+			await fs.rm(root, { recursive: true, force: true })
+		}
+	})
+
+	test("keeps a usable cached token when interval refresh throws", async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), "auth-refresh-throw-"))
+		const authPath = path.join(root, "auth.json")
+		const now = new Date("2025-01-01T01:00:00Z")
+		const accessToken = createJwt({
+			exp: Math.floor(new Date("2025-01-01T03:00:00Z").getTime() / 1000),
+		})
+		const fetch = vi.fn(async () => {
+			throw new Error("network unavailable")
+		})
+
+		try {
+			await writeAuthFile(authPath, {
+				tokens: {
+					access_token: accessToken,
+					refresh_token: "refresh",
+					account_id: "acct-1",
+				},
+				last_refresh: "2025-01-01T00:00:00Z",
+			})
+
+			const result = await loadAuthTokens({
+				authFilePath: authPath,
+				fetch,
+				now: () => now,
+			})
+
+			expect(result.accessToken).toBe(accessToken)
+			expect(result.accountId).toBe("acct-1")
+			expect(fetch).toHaveBeenCalledTimes(1)
 		} finally {
 			await fs.rm(root, { recursive: true, force: true })
 		}

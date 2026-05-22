@@ -3,6 +3,7 @@ import yargs from "yargs"
 import { hideBin } from "yargs/helpers"
 import {
 	createCodexOAuthClient,
+	hasCodexOAuthCredentials,
 	resolveAuthFileCandidates,
 } from "../../openai-oauth-core/src/index.js"
 import packageJson from "../package.json" with { type: "json" }
@@ -10,6 +11,7 @@ import { installCliWarningLogger, toStartupMessage } from "./cli-logging.js"
 import { startOpenAIOAuthServer } from "./index.js"
 import { resolveOpenAIOAuthModels } from "./models.js"
 import { DEFAULT_PORT } from "./shared.js"
+import { defaultOpenAIOAuthModels } from "./types.js"
 import { checkForOpenAIOAuthUpdates } from "./update-check.js"
 
 export type CliArgs = {
@@ -37,7 +39,7 @@ const parseModels = (value: string | undefined): string[] | undefined => {
 }
 
 const helpLines = [
-	"Free OpenAI API access with your ChatGPT account.",
+	"Local OpenAI-compatible bridge for your Codex subscription OAuth session.",
 	"",
 	"Usage",
 	"  npx openai-oauth@latest [options]",
@@ -59,6 +61,7 @@ const helpLines = [
 	"Notes",
 	"  If no auth file is found, run: npx @openai/codex login",
 	"  By default, available models are discovered from your account.",
+	"  OPENAI_API_KEY is not used; this CLI requires Codex OAuth.",
 ]
 
 const createCliParser = (argv: string[]) =>
@@ -134,6 +137,14 @@ export const toServerOptions = (args: CliArgs) => ({
 	authFilePath: args.authFilePath,
 })
 
+export const withResolvedModels = (
+	options: ReturnType<typeof toServerOptions>,
+	models: string[],
+): ReturnType<typeof toServerOptions> => ({
+	...options,
+	models,
+})
+
 const findExistingAuthFile = async (
 	authFilePath: string | undefined,
 ): Promise<string | undefined> => {
@@ -157,7 +168,7 @@ const toMissingAuthFileMessage = (authFilePath: string | undefined): string => {
 
 	const candidates = resolveAuthFileCandidates(undefined)
 	return [
-		`No auth file was found in the default search paths: ${candidates.join(", ")}.`,
+		`No Codex OAuth credentials were found in the macOS Codex keychain or default auth file paths: ${candidates.join(", ")}.`,
 		"Run `npx @openai/codex login` and try again.",
 	].join("\n")
 }
@@ -178,7 +189,10 @@ export const runCli = async (argv: string[] = hideBin(process.argv)) => {
 	const args = parseCliArgs(argv)
 	const options = toServerOptions(args)
 	const existingAuthFile = await findExistingAuthFile(options.authFilePath)
-	if (!existingAuthFile) {
+	const hasCredentials =
+		existingAuthFile != null ||
+		(!options.authFilePath && (await hasCodexOAuthCredentials()))
+	if (!hasCredentials) {
 		throw new Error(toMissingAuthFileMessage(options.authFilePath))
 	}
 
@@ -195,8 +209,17 @@ export const runCli = async (argv: string[] = hideBin(process.argv)) => {
 				console.error(message)
 			},
 		},
+	).catch((error) => {
+		console.error(
+			error instanceof Error
+				? `Model discovery failed: ${error.message}`
+				: "Model discovery failed.",
+		)
+		return [...(options.models ?? defaultOpenAIOAuthModels)]
+	})
+	const server = await startOpenAIOAuthServer(
+		withResolvedModels(options, availableModels),
 	)
-	const server = await startOpenAIOAuthServer(options)
 
 	console.log(
 		toStartupMessage(

@@ -1,6 +1,9 @@
+import { execFile } from "node:child_process"
+import { createHash } from "node:crypto"
 import { promises as fs } from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { promisify } from "node:util"
 import type { FetchFunction } from "@ai-sdk/provider-utils"
 
 const DEFAULT_CLIENT_ID =
@@ -8,8 +11,10 @@ const DEFAULT_CLIENT_ID =
 const DEFAULT_ISSUER =
 	process.env.CHATGPT_LOCAL_ISSUER ?? "https://auth.openai.com"
 const AUTH_FILENAME = "auth.json"
+const CODEX_KEYCHAIN_SERVICE = "Codex Auth"
 const REFRESH_EXPIRY_MARGIN_MS = 5 * 60 * 1000
 const REFRESH_INTERVAL_MS = 55 * 60 * 1000
+const execFileAsync = promisify(execFile)
 
 type StoredTokens = {
 	id_token?: string
@@ -19,7 +24,7 @@ type StoredTokens = {
 }
 
 type AuthFile = {
-	OPENAI_API_KEY?: string
+	auth_mode?: string
 	tokens?: StoredTokens
 	last_refresh?: string
 }
@@ -30,6 +35,7 @@ export type EffectiveAuth = {
 	idToken?: string
 	refreshToken?: string
 	sourcePath?: string
+	sourceType: "file" | "keychain"
 	lastRefresh?: string
 }
 
@@ -41,11 +47,19 @@ export type AuthLoaderOptions = {
 	fetch: FetchFunction
 	ensureFresh?: boolean
 	now?: () => Date
+	platform?: NodeJS.Platform
+	codexHome?: string
+	runCommand?: (
+		file: string,
+		args: string[],
+	) => Promise<{ stdout: string; stderr: string }>
 }
 
 type AuthReadResult = {
 	path?: string
 	data?: AuthFile
+	sourceType?: "file" | "keychain"
+	keychainAccount?: string
 }
 
 type RefreshOutcome = {
@@ -57,6 +71,17 @@ type RefreshOutcome = {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value)
+
+const defaultRunCommand = async (
+	file: string,
+	args: string[],
+): Promise<{ stdout: string; stderr: string }> => {
+	const { stdout, stderr } = await execFileAsync(file, args, {
+		encoding: "utf-8",
+		timeout: 5_000,
+	})
+	return { stdout: String(stdout), stderr: String(stderr) }
+}
 
 const parseIsoDate = (value: string | undefined): Date | undefined => {
 	if (typeof value !== "string" || !value) {
@@ -140,6 +165,27 @@ const shouldRefreshAccessToken = (
 	return false
 }
 
+const isAccessTokenExpired = (
+	accessToken: string | undefined,
+	now: Date,
+): boolean => {
+	if (typeof accessToken !== "string" || accessToken.length === 0) {
+		return true
+	}
+
+	const claims = parseJwtClaims(accessToken)
+	const exp = claims && typeof claims.exp === "number" ? claims.exp : undefined
+	return (
+		typeof exp === "number" &&
+		exp * 1000 <= now.getTime() + REFRESH_EXPIRY_MARGIN_MS
+	)
+}
+
+export const shouldRefreshEffectiveAuth = (
+	auth: Pick<EffectiveAuth, "accessToken" | "lastRefresh">,
+	now: Date,
+): boolean => shouldRefreshAccessToken(auth.accessToken, auth.lastRefresh, now)
+
 const uniquePaths = (paths: string[]): string[] => {
 	const seen = new Set<string>()
 	const result: string[] = []
@@ -152,6 +198,34 @@ const uniquePaths = (paths: string[]): string[] => {
 	}
 
 	return result
+}
+
+const resolveHomePath = (value: string): string => {
+	if (value === "~") {
+		return os.homedir()
+	}
+	if (value.startsWith("~/")) {
+		return path.join(os.homedir(), value.slice(2))
+	}
+	return value
+}
+
+const resolveCodexHomePath = async (codexHome?: string): Promise<string> => {
+	const configured = codexHome ?? process.env.CODEX_HOME
+	const home = configured
+		? resolveHomePath(configured)
+		: path.join(os.homedir(), ".codex")
+
+	try {
+		return await fs.realpath(home)
+	} catch {
+		return home
+	}
+}
+
+const computeCodexKeychainAccount = (codexHome: string): string => {
+	const hash = createHash("sha256").update(codexHome).digest("hex")
+	return `cli|${hash.slice(0, 16)}`
 }
 
 export const resolveAuthFileCandidates = (authFilePath?: string): string[] => {
@@ -192,8 +266,8 @@ const toAuthFile = (input: Record<string, unknown>): AuthFile => {
 	const auth: AuthFile = {}
 	const tokensValue = input.tokens
 
-	if (typeof input.OPENAI_API_KEY === "string" && input.OPENAI_API_KEY) {
-		auth.OPENAI_API_KEY = input.OPENAI_API_KEY
+	if (typeof input.auth_mode === "string" && input.auth_mode) {
+		auth.auth_mode = input.auth_mode
 	}
 
 	if (isRecord(tokensValue) && Object.keys(tokensValue).length > 0) {
@@ -224,18 +298,90 @@ const toAuthFile = (input: Record<string, unknown>): AuthFile => {
 	return auth
 }
 
+const readCodexKeychainAuth = async (options: {
+	codexHome?: string
+	platform?: NodeJS.Platform
+	runCommand?: (
+		file: string,
+		args: string[],
+	) => Promise<{ stdout: string; stderr: string }>
+}): Promise<AuthReadResult> => {
+	if ((options.platform ?? process.platform) !== "darwin") {
+		return {}
+	}
+
+	const codexHome = await resolveCodexHomePath(options.codexHome)
+	const account = computeCodexKeychainAccount(codexHome)
+	const runCommand = options.runCommand ?? defaultRunCommand
+
+	try {
+		const { stdout } = await runCommand("security", [
+			"find-generic-password",
+			"-s",
+			CODEX_KEYCHAIN_SERVICE,
+			"-a",
+			account,
+			"-w",
+		])
+		const parsed = JSON.parse(stdout.trim())
+		if (isRecord(parsed)) {
+			return {
+				path: `macOS Keychain:${CODEX_KEYCHAIN_SERVICE}:${account}`,
+				data: toAuthFile(parsed),
+				sourceType: "keychain",
+				keychainAccount: account,
+			}
+		}
+	} catch {}
+
+	return {}
+}
+
 const readAuthFile = async (candidates: string[]): Promise<AuthReadResult> => {
 	for (const candidate of candidates) {
 		try {
 			const content = await fs.readFile(candidate, "utf-8")
 			const parsed = JSON.parse(content)
 			if (isRecord(parsed)) {
-				return { path: candidate, data: toAuthFile(parsed) }
+				return { path: candidate, data: toAuthFile(parsed), sourceType: "file" }
 			}
 		} catch {}
 	}
 
 	return {}
+}
+
+const readAuth = async (
+	options: Pick<
+		AuthLoaderOptions,
+		"authFilePath" | "codexHome" | "platform" | "runCommand"
+	>,
+): Promise<AuthReadResult> => {
+	if (
+		typeof options.authFilePath === "string" &&
+		options.authFilePath.length > 0
+	) {
+		return readAuthFile(resolveAuthFileCandidates(options.authFilePath))
+	}
+
+	const keychain = await readCodexKeychainAuth(options)
+	if (keychain.data) {
+		return keychain
+	}
+
+	return readAuthFile(resolveAuthFileCandidates(undefined))
+}
+
+export const hasCodexOAuthCredentials = async (
+	options: Omit<AuthLoaderOptions, "fetch" | "ensureFresh" | "now"> = {},
+): Promise<boolean> => {
+	const readResult = await readAuth(options)
+	const tokens = normalizeTokens(readResult.data?.tokens)
+	return (
+		typeof tokens.access_token === "string" &&
+		tokens.access_token.length > 0 &&
+		typeof (tokens.account_id ?? deriveAccountId(tokens.id_token)) === "string"
+	)
 }
 
 const ensureDirectory = async (filePath: string): Promise<void> => {
@@ -251,6 +397,27 @@ const writeAuthFile = async (
 		encoding: "utf-8",
 		mode: 0o600,
 	})
+	await fs.chmod(filePath, 0o600)
+}
+
+const writeCodexKeychainAuth = async (
+	account: string,
+	data: AuthFile,
+	runCommand: (
+		file: string,
+		args: string[],
+	) => Promise<{ stdout: string; stderr: string }>,
+): Promise<void> => {
+	await runCommand("security", [
+		"add-generic-password",
+		"-U",
+		"-s",
+		CODEX_KEYCHAIN_SERVICE,
+		"-a",
+		account,
+		"-w",
+		JSON.stringify(data),
+	])
 }
 
 const refreshChatGptTokens = async (
@@ -328,6 +495,9 @@ export const loadAuthTokens = async (
 		fetch,
 		ensureFresh = true,
 		now = () => new Date(),
+		platform,
+		codexHome,
+		runCommand,
 	} = options
 
 	if (typeof fetch !== "function") {
@@ -336,7 +506,12 @@ export const loadAuthTokens = async (
 		)
 	}
 
-	const readResult = await readAuthFile(resolveAuthFileCandidates(authFilePath))
+	const readResult = await readAuth({
+		authFilePath,
+		codexHome,
+		platform,
+		runCommand,
+	})
 	const authData = readResult.data ?? {}
 	const tokens = normalizeTokens(authData.tokens)
 
@@ -346,30 +521,49 @@ export const loadAuthTokens = async (
 	let accountId = tokens.account_id ?? deriveAccountId(idToken)
 	let lastRefresh = authData.last_refresh
 
-	const needsRefresh =
+	const currentTime = now()
+	const refreshRequired =
 		ensureFresh &&
-		typeof refreshToken === "string" &&
-		shouldRefreshAccessToken(accessToken, lastRefresh, now())
+		shouldRefreshAccessToken(accessToken, lastRefresh, currentTime)
+	const accessTokenExpired =
+		ensureFresh && isAccessTokenExpired(accessToken, currentTime)
+	const needsRefresh = refreshRequired && typeof refreshToken === "string"
 
 	if (needsRefresh && typeof refreshToken === "string") {
-		const refreshed = await refreshChatGptTokens(
-			refreshToken,
-			clientId,
-			issuer,
-			tokenUrl,
-			fetch,
-		)
+		let refreshed: RefreshOutcome | undefined
+		try {
+			refreshed = await refreshChatGptTokens(
+				refreshToken,
+				clientId,
+				issuer,
+				tokenUrl,
+				fetch,
+			)
+		} catch (error) {
+			if (accessTokenExpired) {
+				throw new Error(
+					"ChatGPT OAuth refresh failed. Run `codex login` to refresh your Codex subscription OAuth session.",
+					{ cause: error },
+				)
+			}
+		}
 
-		if (refreshed) {
+		if (!refreshed) {
+			if (accessTokenExpired) {
+				throw new Error(
+					"ChatGPT OAuth refresh failed. Run `codex login` to refresh your Codex subscription OAuth session.",
+				)
+			}
+		} else {
 			accessToken = refreshed.accessToken
 			idToken = refreshed.idToken ?? idToken
 			refreshToken = refreshed.refreshToken ?? refreshToken
 			accountId = refreshed.accountId ?? accountId
-			lastRefresh = now().toISOString()
+			lastRefresh = currentTime.toISOString()
 
-			const writePath = resolveWritePath(readResult.path ?? authFilePath)
-			await writeAuthFile(writePath, {
+			const nextAuthData: AuthFile = {
 				...authData,
+				auth_mode: authData.auth_mode ?? "chatgpt",
 				tokens: {
 					id_token: idToken,
 					access_token: accessToken,
@@ -377,8 +571,23 @@ export const loadAuthTokens = async (
 					account_id: accountId,
 				},
 				last_refresh: lastRefresh,
-			})
+			}
+
+			if (readResult.sourceType === "keychain" && readResult.keychainAccount) {
+				await writeCodexKeychainAuth(
+					readResult.keychainAccount,
+					nextAuthData,
+					runCommand ?? defaultRunCommand,
+				)
+			} else {
+				const writePath = resolveWritePath(readResult.path ?? authFilePath)
+				await writeAuthFile(writePath, nextAuthData)
+			}
 		}
+	} else if (refreshRequired && accessTokenExpired) {
+		throw new Error(
+			"ChatGPT OAuth refresh token not found. Run `codex login` to refresh your Codex subscription OAuth session.",
+		)
 	}
 
 	if (typeof accessToken !== "string" || accessToken.length === 0) {
@@ -399,6 +608,7 @@ export const loadAuthTokens = async (
 		idToken,
 		refreshToken,
 		sourcePath: readResult.path ?? resolveWritePath(authFilePath),
+		sourceType: readResult.sourceType ?? "file",
 		lastRefresh,
 	}
 }

@@ -76,7 +76,13 @@ const handleRoutes = async (
 	}
 
 	if (request.method === "POST" && url.pathname === "/v1/chat/completions") {
-		return handleChatCompletionsRequest(request, provider, requestLogger)
+		return handleChatCompletionsRequest(
+			request,
+			provider,
+			requestLogger,
+			resolveModels,
+			settings.models,
+		)
 	}
 
 	return toErrorResponse("Route not found.", 404, "not_found_error")
@@ -93,6 +99,7 @@ export const createOpenAIOAuthFetchHandler = (
 	const provider = createOpenAIOAuth(sharedSettings)
 	const resolveModels = createModelResolver(client, settings.models, {
 		codexVersion: settings.codexVersion,
+		runCommand: settings.runCommand,
 	})
 	const requestLogger = createRequestLogger(settings)
 

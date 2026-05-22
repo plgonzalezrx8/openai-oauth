@@ -5,7 +5,8 @@ import type { CodexOAuthClient } from "../../openai-oauth-core/src/index.js"
 const MODELS_CACHE_TTL_MS = 5 * 60 * 1000
 const CODEX_VERSION_CACHE_TTL_MS = 60 * 60 * 1000
 const REGISTRY_URL = "https://registry.npmjs.org/@openai/codex/latest"
-const FALLBACK_CODEX_CLIENT_VERSION = "0.111.0"
+const FALLBACK_CODEX_CLIENT_VERSION = "0.133.0"
+export const PREFERRED_CODEX_MODEL = "gpt-5.5"
 
 type ModelCatalogEntry = {
 	slug?: unknown
@@ -21,6 +22,13 @@ type ModelCatalogResponse = {
 
 type RegistryPackageResponse = {
 	version?: unknown
+}
+
+type CodexDebugModelsResponse = {
+	models?: Array<{
+		slug?: unknown
+		supported_in_api?: unknown
+	}>
 }
 
 type ModelResolver = () => Promise<string[]>
@@ -77,6 +85,33 @@ const resolveLocalCodexClientVersion = async (
 	try {
 		const { stdout, stderr } = await runCommand("codex", ["--version"])
 		return normalizeVersion(stdout) ?? normalizeVersion(stderr)
+	} catch {
+		return undefined
+	}
+}
+
+const resolveLocalCodexDebugModels = async (
+	runCommand: RunCommand,
+): Promise<string[] | undefined> => {
+	try {
+		const { stdout } = await runCommand("codex", ["debug", "models"])
+		const jsonStart = stdout.indexOf("{")
+		const jsonText = jsonStart >= 0 ? stdout.slice(jsonStart) : stdout
+		const parsed = JSON.parse(jsonText.trim()) as CodexDebugModelsResponse
+		if (!Array.isArray(parsed.models)) {
+			return undefined
+		}
+
+		const models = uniqueStrings(
+			parsed.models
+				.filter((model) => model.supported_in_api !== false)
+				.map((model) => model.slug)
+				.filter(
+					(slug): slug is string => typeof slug === "string" && slug.length > 0,
+				),
+		)
+
+		return models.length > 0 ? models : undefined
 	} catch {
 		return undefined
 	}
@@ -223,6 +258,18 @@ const fetchAvailableModels = async (
 	return models
 }
 
+export const selectDefaultOpenAIOAuthModel = (
+	models: readonly string[] | undefined,
+): string => {
+	if (!Array.isArray(models) || models.length === 0) {
+		return PREFERRED_CODEX_MODEL
+	}
+
+	return models.includes(PREFERRED_CODEX_MODEL)
+		? PREFERRED_CODEX_MODEL
+		: models[0]
+}
+
 export const resolveOpenAIOAuthModels = async (
 	client: CodexOAuthClient,
 	configuredModels: string[] | undefined,
@@ -230,6 +277,13 @@ export const resolveOpenAIOAuthModels = async (
 ): Promise<string[]> => {
 	if (Array.isArray(configuredModels) && configuredModels.length > 0) {
 		return uniqueStrings(configuredModels)
+	}
+
+	const localDebugModels = await resolveLocalCodexDebugModels(
+		dependencies.runCommand ?? execFileAsync,
+	)
+	if (localDebugModels) {
+		return localDebugModels
 	}
 
 	return fetchAvailableModels(client, dependencies)

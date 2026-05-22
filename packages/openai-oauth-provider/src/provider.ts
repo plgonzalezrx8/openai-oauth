@@ -8,6 +8,7 @@ import {
 	NoSuchModelError,
 	type ProviderV3,
 	type SharedV3ProviderMetadata,
+	type SharedV3ProviderOptions,
 	type SharedV3Warning,
 } from "@ai-sdk/provider"
 import { type FetchFunction, withUserAgentSuffix } from "@ai-sdk/provider-utils"
@@ -32,10 +33,45 @@ type OpenAIConfig = {
 	fileIdPrefixes?: readonly string[]
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+	typeof value === "object" && value !== null && !Array.isArray(value)
+
+const withStoreDefault = <
+	TOptions extends Parameters<LanguageModelV3["doStream"]>[0],
+>(
+	options: TOptions,
+	store: boolean,
+): TOptions => {
+	const openaiOptions = options.providerOptions?.openai
+
+	if (isRecord(openaiOptions) && typeof openaiOptions.store === "boolean") {
+		return options
+	}
+
+	return {
+		...options,
+		providerOptions: {
+			...options.providerOptions,
+			openai: {
+				...(isRecord(openaiOptions) ? openaiOptions : {}),
+				store,
+			},
+		} satisfies SharedV3ProviderOptions,
+	}
+}
+
 const emptyUsage = (): LanguageModelV3Usage => ({
-	inputTokens: undefined,
-	outputTokens: undefined,
-	totalTokens: undefined,
+	inputTokens: {
+		total: undefined,
+		noCache: undefined,
+		cacheRead: undefined,
+		cacheWrite: undefined,
+	},
+	outputTokens: {
+		total: undefined,
+		text: undefined,
+		reasoning: undefined,
+	},
 })
 
 const mergeProviderMetadata = (
@@ -55,10 +91,20 @@ const mergeProviderMetadata = (
 }
 
 class CodexResponsesLanguageModel extends OpenAIResponsesLanguageModel {
+	constructor(
+		modelId: string,
+		config: OpenAIConfig,
+		private readonly storeDefault: boolean,
+	) {
+		super(modelId, config)
+	}
+
 	async doGenerate(
 		options: Parameters<LanguageModelV3["doGenerate"]>[0],
 	): Promise<Awaited<ReturnType<LanguageModelV3["doGenerate"]>>> {
-		const streamResult = await super.doStream(options)
+		const streamResult = await super.doStream(
+			withStoreDefault(options, this.storeDefault),
+		)
 		const reader = streamResult.stream.getReader()
 
 		const content: Array<LanguageModelV3Content> = []
@@ -66,7 +112,10 @@ class CodexResponsesLanguageModel extends OpenAIResponsesLanguageModel {
 		const activeTextById = new Map<string, LanguageModelV3Content>()
 		const activeReasoningById = new Map<string, LanguageModelV3Content>()
 
-		let finishReason: LanguageModelV3FinishReason = "unknown"
+		let finishReason: LanguageModelV3FinishReason = {
+			unified: "other",
+			raw: undefined,
+		}
 		let usage: LanguageModelV3Usage = emptyUsage()
 		let providerMetadata: SharedV3ProviderMetadata | undefined
 		let responseMetadata: LanguageModelV3ResponseMetadata | undefined
@@ -189,6 +238,7 @@ class CodexResponsesLanguageModel extends OpenAIResponsesLanguageModel {
 						break
 					}
 
+					case "tool-approval-request":
 					case "tool-call":
 					case "tool-result":
 					case "file":
@@ -242,6 +292,12 @@ class CodexResponsesLanguageModel extends OpenAIResponsesLanguageModel {
 			warnings,
 		}
 	}
+
+	async doStream(
+		options: Parameters<LanguageModelV3["doStream"]>[0],
+	): Promise<Awaited<ReturnType<LanguageModelV3["doStream"]>>> {
+		return super.doStream(withStoreDefault(options, this.storeDefault))
+	}
 }
 
 export interface OpenAIOAuthProvider extends ProviderV3 {
@@ -255,6 +311,7 @@ export const createOpenAIOAuth = (
 	const baseURL = settings.baseURL ?? DEFAULT_CODEX_BASE_URL
 	const providerName = settings.name ?? "openai"
 	const oauthFetch = createCodexOAuthFetch(settings)
+	const storeDefault = settings.store ?? false
 
 	const config: OpenAIConfig = {
 		provider: `${providerName}.responses`,
@@ -265,7 +322,7 @@ export const createOpenAIOAuth = (
 	}
 
 	const createModel = (modelId: OpenAIOAuthModelId) =>
-		new CodexResponsesLanguageModel(modelId, config)
+		new CodexResponsesLanguageModel(modelId, config, storeDefault)
 
 	const providerFn = (modelId: OpenAIOAuthModelId) => createModel(modelId)
 	const specificationVersion: ProviderV3["specificationVersion"] = "v3"

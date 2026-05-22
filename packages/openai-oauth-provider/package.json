@@ -1,7 +1,7 @@
 {
 	"name": "openai-oauth-provider",
 	"version": "1.0.2",
-	"description": "Vercel AI SDK Provider for Free OpenAI API access with your ChatGPT account.",
+	"description": "Vercel AI SDK provider backed by Codex subscription OAuth.",
 	"type": "module",
 	"exports": {
 		".": {
