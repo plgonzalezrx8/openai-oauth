@@ -9,6 +9,7 @@ export {
 } from "./auth.js"
 export {
 	collectCompletedResponseFromSse,
+	collectTerminalResponseFromSse,
 	iterateServerSentEvents,
 	type ServerSentEvent,
 } from "./sse.js"

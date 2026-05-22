@@ -248,6 +248,85 @@ describe("loadAuthTokens", () => {
 		}
 	})
 
+	test("keeps a usable cached token when interval refresh fails", async () => {
+		const root = await fs.mkdtemp(
+			path.join(os.tmpdir(), "auth-refresh-soft-fail-"),
+		)
+		const authPath = path.join(root, "auth.json")
+		const now = new Date("2025-01-01T01:00:00Z")
+		const accessToken = createJwt({
+			exp: Math.floor(new Date("2025-01-01T03:00:00Z").getTime() / 1000),
+		})
+		const fetch = vi.fn(
+			async () =>
+				new Response(JSON.stringify({ error: "temporarily_unavailable" }), {
+					status: 503,
+					headers: { "Content-Type": "application/json" },
+				}),
+		)
+
+		try {
+			await writeAuthFile(authPath, {
+				tokens: {
+					access_token: accessToken,
+					refresh_token: "refresh",
+					account_id: "acct-1",
+				},
+				last_refresh: "2025-01-01T00:00:00Z",
+			})
+
+			const result = await loadAuthTokens({
+				authFilePath: authPath,
+				fetch,
+				now: () => now,
+			})
+
+			expect(result.accessToken).toBe(accessToken)
+			expect(result.accountId).toBe("acct-1")
+			expect(fetch).toHaveBeenCalledTimes(1)
+
+			const stored = JSON.parse(await fs.readFile(authPath, "utf-8"))
+			expect(stored.last_refresh).toBe("2025-01-01T00:00:00Z")
+		} finally {
+			await fs.rm(root, { recursive: true, force: true })
+		}
+	})
+
+	test("keeps a usable cached token when interval refresh throws", async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), "auth-refresh-throw-"))
+		const authPath = path.join(root, "auth.json")
+		const now = new Date("2025-01-01T01:00:00Z")
+		const accessToken = createJwt({
+			exp: Math.floor(new Date("2025-01-01T03:00:00Z").getTime() / 1000),
+		})
+		const fetch = vi.fn(async () => {
+			throw new Error("network unavailable")
+		})
+
+		try {
+			await writeAuthFile(authPath, {
+				tokens: {
+					access_token: accessToken,
+					refresh_token: "refresh",
+					account_id: "acct-1",
+				},
+				last_refresh: "2025-01-01T00:00:00Z",
+			})
+
+			const result = await loadAuthTokens({
+				authFilePath: authPath,
+				fetch,
+				now: () => now,
+			})
+
+			expect(result.accessToken).toBe(accessToken)
+			expect(result.accountId).toBe("acct-1")
+			expect(fetch).toHaveBeenCalledTimes(1)
+		} finally {
+			await fs.rm(root, { recursive: true, force: true })
+		}
+	})
+
 	test("uses an explicit token url override when refreshing", async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), "auth-token-url-"))
 		const authPath = path.join(root, "auth.json")

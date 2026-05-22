@@ -308,11 +308,16 @@ const captureResponsesState = (
 	}
 
 	const [returnedBody, cachedBody] = response.body.tee()
-	const contentType = response.headers.get("content-type") ?? ""
+	const contentType = (response.headers.get("content-type") ?? "").toLowerCase()
 	const capturePromise = (
 		contentType.includes("text/event-stream")
 			? collectCompletedResponseFromSse(cachedBody)
-			: new Response(cachedBody).json()
+			: new Response(cachedBody).json().then((payload: unknown) => {
+					if (!isRecord(payload) || payload.status !== "completed") {
+						throw new Error("No completed response found in JSON body.")
+					}
+					return payload
+				})
 	)
 		.then((completedResponse) => {
 			state.rememberResponse(completedResponse, requestBody)

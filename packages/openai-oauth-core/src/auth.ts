@@ -165,6 +165,22 @@ const shouldRefreshAccessToken = (
 	return false
 }
 
+const isAccessTokenExpired = (
+	accessToken: string | undefined,
+	now: Date,
+): boolean => {
+	if (typeof accessToken !== "string" || accessToken.length === 0) {
+		return true
+	}
+
+	const claims = parseJwtClaims(accessToken)
+	const exp = claims && typeof claims.exp === "number" ? claims.exp : undefined
+	return (
+		typeof exp === "number" &&
+		exp * 1000 <= now.getTime() + REFRESH_EXPIRY_MARGIN_MS
+	)
+}
+
 export const shouldRefreshEffectiveAuth = (
 	auth: Pick<EffectiveAuth, "accessToken" | "lastRefresh">,
 	now: Date,
@@ -505,54 +521,70 @@ export const loadAuthTokens = async (
 	let accountId = tokens.account_id ?? deriveAccountId(idToken)
 	let lastRefresh = authData.last_refresh
 
+	const currentTime = now()
 	const refreshRequired =
-		ensureFresh && shouldRefreshAccessToken(accessToken, lastRefresh, now())
+		ensureFresh &&
+		shouldRefreshAccessToken(accessToken, lastRefresh, currentTime)
+	const accessTokenExpired =
+		ensureFresh && isAccessTokenExpired(accessToken, currentTime)
 	const needsRefresh = refreshRequired && typeof refreshToken === "string"
 
 	if (needsRefresh && typeof refreshToken === "string") {
-		const refreshed = await refreshChatGptTokens(
-			refreshToken,
-			clientId,
-			issuer,
-			tokenUrl,
-			fetch,
-		)
+		let refreshed: RefreshOutcome | undefined
+		try {
+			refreshed = await refreshChatGptTokens(
+				refreshToken,
+				clientId,
+				issuer,
+				tokenUrl,
+				fetch,
+			)
+		} catch (error) {
+			if (accessTokenExpired) {
+				throw new Error(
+					"ChatGPT OAuth refresh failed. Run `codex login` to refresh your Codex subscription OAuth session.",
+					{ cause: error },
+				)
+			}
+		}
 
 		if (!refreshed) {
-			throw new Error(
-				"ChatGPT OAuth refresh failed. Run `codex login` to refresh your Codex subscription OAuth session.",
-			)
-		}
-
-		accessToken = refreshed.accessToken
-		idToken = refreshed.idToken ?? idToken
-		refreshToken = refreshed.refreshToken ?? refreshToken
-		accountId = refreshed.accountId ?? accountId
-		lastRefresh = now().toISOString()
-
-		const nextAuthData: AuthFile = {
-			...authData,
-			auth_mode: authData.auth_mode ?? "chatgpt",
-			tokens: {
-				id_token: idToken,
-				access_token: accessToken,
-				refresh_token: refreshToken,
-				account_id: accountId,
-			},
-			last_refresh: lastRefresh,
-		}
-
-		if (readResult.sourceType === "keychain" && readResult.keychainAccount) {
-			await writeCodexKeychainAuth(
-				readResult.keychainAccount,
-				nextAuthData,
-				runCommand ?? defaultRunCommand,
-			)
+			if (accessTokenExpired) {
+				throw new Error(
+					"ChatGPT OAuth refresh failed. Run `codex login` to refresh your Codex subscription OAuth session.",
+				)
+			}
 		} else {
-			const writePath = resolveWritePath(readResult.path ?? authFilePath)
-			await writeAuthFile(writePath, nextAuthData)
+			accessToken = refreshed.accessToken
+			idToken = refreshed.idToken ?? idToken
+			refreshToken = refreshed.refreshToken ?? refreshToken
+			accountId = refreshed.accountId ?? accountId
+			lastRefresh = currentTime.toISOString()
+
+			const nextAuthData: AuthFile = {
+				...authData,
+				auth_mode: authData.auth_mode ?? "chatgpt",
+				tokens: {
+					id_token: idToken,
+					access_token: accessToken,
+					refresh_token: refreshToken,
+					account_id: accountId,
+				},
+				last_refresh: lastRefresh,
+			}
+
+			if (readResult.sourceType === "keychain" && readResult.keychainAccount) {
+				await writeCodexKeychainAuth(
+					readResult.keychainAccount,
+					nextAuthData,
+					runCommand ?? defaultRunCommand,
+				)
+			} else {
+				const writePath = resolveWritePath(readResult.path ?? authFilePath)
+				await writeAuthFile(writePath, nextAuthData)
+			}
 		}
-	} else if (refreshRequired) {
+	} else if (refreshRequired && accessTokenExpired) {
 		throw new Error(
 			"ChatGPT OAuth refresh token not found. Run `codex login` to refresh your Codex subscription OAuth session.",
 		)

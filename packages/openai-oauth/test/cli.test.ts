@@ -3,6 +3,7 @@ import {
 	parseCliArgs,
 	toMissingAuthFileMessage,
 	toServerOptions,
+	withResolvedModels,
 } from "../src/cli-app.js"
 import { toStartupMessage } from "../src/cli-logging.js"
 
@@ -42,6 +43,20 @@ describe("openai oauth cli", () => {
 	test("drops empty model entries", () => {
 		const parsed = parseCliArgs(["--models", "gpt-5.4, ,gpt-5.2,,"])
 		expect(parsed.models).toEqual(["gpt-5.4", "gpt-5.2"])
+	})
+
+	test("propagates resolved models into runtime server options", () => {
+		const options = toServerOptions({
+			host: "127.0.0.1",
+			port: 9999,
+			models: undefined,
+		})
+
+		expect(withResolvedModels(options, ["gpt-5.5"])).toMatchObject({
+			host: "127.0.0.1",
+			port: 9999,
+			models: ["gpt-5.5"],
+		})
 	})
 
 	test("formats the default startup message for local usage", () => {

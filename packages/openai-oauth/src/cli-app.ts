@@ -137,6 +137,14 @@ export const toServerOptions = (args: CliArgs) => ({
 	authFilePath: args.authFilePath,
 })
 
+export const withResolvedModels = (
+	options: ReturnType<typeof toServerOptions>,
+	models: string[],
+): ReturnType<typeof toServerOptions> => ({
+	...options,
+	models,
+})
+
 const findExistingAuthFile = async (
 	authFilePath: string | undefined,
 ): Promise<string | undefined> => {
@@ -209,7 +217,9 @@ export const runCli = async (argv: string[] = hideBin(process.argv)) => {
 		)
 		return [...(options.models ?? defaultOpenAIOAuthModels)]
 	})
-	const server = await startOpenAIOAuthServer(options)
+	const server = await startOpenAIOAuthServer(
+		withResolvedModels(options, availableModels),
+	)
 
 	console.log(
 		toStartupMessage(

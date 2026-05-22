@@ -63,10 +63,11 @@ export async function* iterateServerSentEvents(
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value)
 
-export const collectCompletedResponseFromSse = async (
+export const collectTerminalResponseFromSse = async (
 	stream: ReadableStream<Uint8Array>,
 ): Promise<Record<string, unknown>> => {
 	let completedResponse: Record<string, unknown> | undefined
+	let incompleteResponse: Record<string, unknown> | undefined
 	let latestError: unknown
 
 	for await (const event of iterateServerSentEvents(stream)) {
@@ -96,11 +97,14 @@ export const collectCompletedResponseFromSse = async (
 				}
 
 				if (
-					event.event === "response.failed" ||
 					event.event === "response.incomplete" ||
-					response.status === "failed" ||
 					response.status === "incomplete"
 				) {
+					incompleteResponse = response
+					continue
+				}
+
+				if (event.event === "response.failed" || response.status === "failed") {
 					latestError = response
 				}
 			}
@@ -111,7 +115,30 @@ export const collectCompletedResponseFromSse = async (
 		return completedResponse
 	}
 
+	if (incompleteResponse) {
+		return incompleteResponse
+	}
+
 	throw new Error(
-		`No completed response found in SSE stream.${latestError ? ` Last error: ${JSON.stringify(latestError)}` : ""}`,
+		`No terminal response found in SSE stream.${latestError ? ` Last error: ${JSON.stringify(latestError)}` : ""}`,
 	)
+}
+
+export const collectCompletedResponseFromSse = async (
+	stream: ReadableStream<Uint8Array>,
+): Promise<Record<string, unknown>> => {
+	let response: Record<string, unknown>
+	try {
+		response = await collectTerminalResponseFromSse(stream)
+	} catch (error) {
+		throw new Error("No completed response found in SSE stream.", {
+			cause: error,
+		})
+	}
+
+	if (response.status === "completed") {
+		return response
+	}
+
+	throw new Error(`No completed response found in SSE stream.`)
 }

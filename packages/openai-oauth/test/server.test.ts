@@ -248,6 +248,60 @@ describe("openai oauth server", () => {
 		})
 	})
 
+	test("returns incomplete responses when upstream stops at output limits", async () => {
+		const authFilePath = await createAuthFile()
+		const fetch = vi.fn(async () => {
+			const stream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(
+						new TextEncoder().encode(
+							[
+								"event: response.incomplete",
+								'data: {"response":{"id":"resp_1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}',
+								"",
+							].join("\n"),
+						),
+					)
+					controller.close()
+				},
+			})
+
+			return new Response(stream, { status: 200 })
+		})
+
+		const handler = createOpenAIOAuthFetchHandler({
+			authFilePath,
+			ensureFresh: false,
+			fetch,
+		})
+
+		const response = await handler(
+			new Request("http://localhost/v1/responses", {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					model: "gpt-5.5",
+					stream: false,
+					max_output_tokens: 5,
+				}),
+			}),
+		)
+
+		expect(response.status).toBe(200)
+		await expect(response.json()).resolves.toEqual({
+			id: "resp_1",
+			status: "incomplete",
+			incomplete_details: { reason: "max_output_tokens" },
+		})
+
+		await fs.rm(path.dirname(authFilePath), {
+			recursive: true,
+			force: true,
+		})
+	})
+
 	test("rejects previous_response_id on the stateless responses endpoint", async () => {
 		const authFilePath = await createAuthFile()
 		const fetch = vi.fn()
@@ -323,6 +377,76 @@ describe("openai oauth server", () => {
 				},
 				body: JSON.stringify({
 					model: "gpt-5.4",
+					input: "Hello",
+				}),
+			}),
+		)
+
+		expect(response.status).toBe(400)
+		expect(fetch).not.toHaveBeenCalled()
+
+		await fs.rm(path.dirname(authFilePath), {
+			recursive: true,
+			force: true,
+		})
+	})
+
+	test("rejects responses requests missing an allowlisted model", async () => {
+		const authFilePath = await createAuthFile()
+		const fetch = vi.fn()
+		const handler = createOpenAIOAuthFetchHandler({
+			authFilePath,
+			ensureFresh: false,
+			fetch,
+			models: ["gpt-5.5"],
+		})
+
+		const response = await handler(
+			new Request("http://localhost/v1/responses", {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					input: "Hello",
+				}),
+			}),
+		)
+
+		expect(response.status).toBe(400)
+		await expect(response.json()).resolves.toEqual({
+			error: {
+				message:
+					"Request body must include a string `model` from the configured model allowlist.",
+				type: "invalid_request_error",
+			},
+		})
+		expect(fetch).not.toHaveBeenCalled()
+
+		await fs.rm(path.dirname(authFilePath), {
+			recursive: true,
+			force: true,
+		})
+	})
+
+	test("rejects responses requests with non-string allowlisted model", async () => {
+		const authFilePath = await createAuthFile()
+		const fetch = vi.fn()
+		const handler = createOpenAIOAuthFetchHandler({
+			authFilePath,
+			ensureFresh: false,
+			fetch,
+			models: ["gpt-5.5"],
+		})
+
+		const response = await handler(
+			new Request("http://localhost/v1/responses", {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					model: 55,
 					input: "Hello",
 				}),
 			}),

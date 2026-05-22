@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test, vi } from "vitest"
 import {
 	CodexResponsesState,
 	collectCompletedResponseFromSse,
+	collectTerminalResponseFromSse,
 	createCodexOAuthFetch,
 	normalizeCodexResponsesBody,
 } from "../src/index.js"
@@ -489,6 +490,69 @@ describe("createCodexOAuthFetch", () => {
 			force: true,
 		})
 	})
+
+	test("does not capture incomplete JSON responses for local replay", async () => {
+		const authFilePath = await createAuthFile()
+		const responsesState = new CodexResponsesState()
+		const fetch = vi.fn(async () => {
+			if (fetch.mock.calls.length === 1) {
+				return new Response(
+					JSON.stringify({
+						id: "resp_1",
+						status: "incomplete",
+						output: [
+							{
+								id: "msg_1",
+								type: "message",
+								role: "assistant",
+								content: [{ type: "output_text", text: "Partial." }],
+							},
+						],
+					}),
+					{
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					},
+				)
+			}
+
+			return new Response(null, { status: 200 })
+		})
+
+		const oauthFetch = createCodexOAuthFetch({
+			authFilePath,
+			ensureFresh: false,
+			fetch,
+			responsesState,
+		})
+
+		await oauthFetch("responses", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ model: "gpt-5.5", input: "Say first." }),
+		})
+		await oauthFetch("responses", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				model: "gpt-5.5",
+				previous_response_id: "resp_1",
+				input: "Now continue.",
+			}),
+		})
+
+		const [, secondInit] = fetch.mock.calls[1] ?? []
+		expect(JSON.parse(String(secondInit?.body))).toMatchObject({
+			model: "gpt-5.5",
+			previous_response_id: "resp_1",
+			input: "Now continue.",
+		})
+
+		await fs.rm(path.dirname(authFilePath), {
+			recursive: true,
+			force: true,
+		})
+	})
 })
 
 describe("collectCompletedResponseFromSse", () => {
@@ -526,6 +590,50 @@ describe("collectCompletedResponseFromSse", () => {
 						[
 							"event: response.created",
 							'data: {"response":{"id":"resp_1","status":"in_progress"}}',
+							"",
+						].join("\n"),
+					),
+				)
+				controller.close()
+			},
+		})
+
+		await expect(collectCompletedResponseFromSse(stream)).rejects.toThrow(
+			"No completed response found",
+		)
+	})
+
+	test("returns incomplete terminal response objects", async () => {
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(
+					new TextEncoder().encode(
+						[
+							"event: response.incomplete",
+							'data: {"response":{"id":"resp_1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}',
+							"",
+						].join("\n"),
+					),
+				)
+				controller.close()
+			},
+		})
+
+		await expect(collectTerminalResponseFromSse(stream)).resolves.toEqual({
+			id: "resp_1",
+			status: "incomplete",
+			incomplete_details: { reason: "max_output_tokens" },
+		})
+	})
+
+	test("does not treat incomplete responses as completed replay state", async () => {
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(
+					new TextEncoder().encode(
+						[
+							"event: response.incomplete",
+							'data: {"response":{"id":"resp_1","status":"incomplete"}}',
 							"",
 						].join("\n"),
 					),
